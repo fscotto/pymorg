@@ -29,12 +29,11 @@ def sanitize(value: Any) -> str:
 
 def track_number(title: str, album: dict[str, Any]) -> int:
     try:
-        tracks = album["data"][0]["relationships"]["tracks"]["data"]
-        for track in tracks:
-            attributes = track["attributes"]
-            if attributes["name"].casefold() == title.casefold():
-                return attributes.get("trackNumber", 0)
-    except (KeyError, IndexError, TypeError):
+        for item in album["results"]:
+            # The first result describes the album itself, the others its songs
+            if item.get("wrapperType") == "track" and item["trackName"].casefold() == title.casefold():
+                return item.get("trackNumber", 0)
+    except (KeyError, TypeError, AttributeError):
         logger.warning(f"Unexpected album data, no track number for {title}")
     return 0
 

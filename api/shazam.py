@@ -33,7 +33,11 @@ class ThrottledHTTPClient(HTTPClientInterface):
             await self.__session.close()
             self.__session = None
 
-    async def request(self, method: str, url: str, *args, **kwargs) -> Any:
+    async def request_text(self, url: str, *, content_type: str, **kwargs) -> str:
+        # Required by the interface, only used by the shazamio chart methods
+        raise NotImplementedError("This program does not fetch text resources")
+
+    async def request(self, method: str, url: str, **kwargs) -> Any:
         errors = 0
         backoff = self.FIRST_BACKOFF
         if self.__session is None:
@@ -76,20 +80,36 @@ class ThrottledHTTPClient(HTTPClientInterface):
             self.__next_request = time.monotonic() + self.MIN_INTERVAL
 
 
+# Shazam no longer serves album contents, the iTunes catalogue uses the same ids
+ALBUM_URL = "https://itunes.apple.com/lookup?id={album_id}&entity=song&country=GB&limit=200"
+
+
 class ShazamClient:
+    # Shazam leaves the album out of many answers: ask again to get it
+    ALBUM_ATTEMPTS = 10
+
     def __init__(self):
         self.__http = ThrottledHTTPClient()
         self.__client: Shazam = Shazam(http_client=self.__http)
         self.__albums: dict[int, asyncio.Task] = {}
 
     async def recognize(self, data: str) -> dict[str, Any]:
-        return await self.__client.recognize(data)
+        answer = await self.__client.recognize(data)
+        if "track" not in answer:
+            return answer
+        for _ in range(self.ALBUM_ATTEMPTS - 1):
+            if answer["track"].get("albumadamid"):
+                break
+            retry = await self.__client.recognize(data)
+            if retry.get("track", {}).get("albumadamid"):
+                answer = retry
+        return answer
 
     async def album(self, album_id: int) -> dict[str, Any]:
         # Songs of the same album share one lookup, even while it is still running
         task = self.__albums.get(album_id)
         if task is None or (task.done() and (task.cancelled() or task.exception())):
-            task = asyncio.create_task(self.__client.search_album(album_id=album_id))
+            task = asyncio.create_task(self.__http.request("GET", ALBUM_URL.format(album_id=album_id)))
             self.__albums[album_id] = task
         return await asyncio.shield(task)
 

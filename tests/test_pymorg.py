@@ -73,7 +73,7 @@ class PipelineTest(unittest.IsolatedAsyncioTestCase):
 
         for patch in (
                 mock.patch.object(ShazamUrl, "SEARCH_FROM_FILE", base + "/recognize"),
-                mock.patch.object(ShazamUrl, "ARTIST_ALBUM_INFO", base + "/album"),
+                mock.patch("api.shazam.ALBUM_URL", base + "/album?id={album_id}"),
                 mock.patch.object(ThrottledHTTPClient, "MIN_INTERVAL", 0.01),
                 mock.patch.object(ThrottledHTTPClient, "FIRST_BACKOFF", 0.01),
                 mock.patch.object(main, "SongIndex", lambda: SongIndex(os.path.join(temp.name, "index.db"))),
@@ -85,6 +85,8 @@ class PipelineTest(unittest.IsolatedAsyncioTestCase):
         self.hits["recognize"] += 1
         if self.hits["recognize"] <= 3:
             return web.Response(status=429)
+        if self.hits["recognize"] == 4:  # an answer without the album
+            return web.json_response({"track": {"title": "Song", "subtitle": "Artist"}})
         return web.json_response({"track": {
             "title": "Song", "subtitle": "Artist", "albumadamid": "7",
             "sections": [{"metadata": [{"title": "Album", "text": "Record"}, {"title": "Released", "text": "1999"}]}],
@@ -92,8 +94,8 @@ class PipelineTest(unittest.IsolatedAsyncioTestCase):
 
     async def album(self, request):
         self.hits["album"] += 1
-        tracks = [{"attributes": {"name": "Song", "trackNumber": 3}}]
-        return web.json_response({"data": [{"relationships": {"tracks": {"data": tracks}}}]})
+        results = [{"wrapperType": "collection"}, {"wrapperType": "track", "trackName": "Song", "trackNumber": 3}]
+        return web.json_response({"results": results}, content_type="text/javascript")
 
     def add_song(self, name: str, level: int):
         with wave.open(os.path.join(self.src, name), "wb") as song:
@@ -112,11 +114,11 @@ class PipelineTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({"copied": 3, "duplicated": 1}, dict(stats))
         self.assertEqual(["3 - Song (2).wav", "3 - Song (3).wav", "3 - Song.wav"],
                          sorted(os.listdir(f"{self.dest}/Artist/1999 - Record")))
-        self.assertEqual({"recognize": 6, "album": 1}, self.hits)
+        self.assertEqual({"recognize": 7, "album": 1}, self.hits)
 
         stats = await main.main(options)
         self.assertEqual({"duplicated": 4}, dict(stats))
-        self.assertEqual(6, self.hits["recognize"])
+        self.assertEqual(7, self.hits["recognize"])
 
 
 if __name__ == '__main__':

@@ -125,6 +125,10 @@ def cli() -> int:
     options = arg_parser()
     logging.basicConfig(stream=sys.stdout, level=logging.DEBUG if options.verbose else logging.INFO,
                         format="%(asctime)s %(levelname)s %(message)s")
+    if not options.verbose:
+        # The audio decoder of shazamio reports its internals at INFO level
+        for name in ("shazamio_core", "symphonia_core", "symphonia_format_isomp4", "symphonia_bundle_mp3"):
+            logging.getLogger(name).setLevel(logging.WARNING)
     try:
         # asyncio.run cancels main on Ctrl-C, so the cleanup still happens
         stats = asyncio.run(main(options))
