@@ -6,6 +6,25 @@ This project is designed to automatically recognize and organize music folders.
 
 ---
 
+## Requirements
+
+- Linux or another Unix system
+- Python 3.12 or newer
+- The `libmagic` system library
+
+## Installation
+
+```bash
+pip install -r requirements.txt    # or: poetry install
+```
+
+With Poetry, prefix the commands below with `poetry run`.
+
+### Dev container
+
+The repository includes a dev container based on Fedora, with the dependencies already installed in the system Python.
+In VS Code run **Dev Containers: Reopen in Container**. Rebuild the container after changing `requirements.txt`.
+
 ## Usage
 
 This command copies files from A to B and then organizes them in B.
@@ -26,6 +45,49 @@ As you can see below, we've got all the options you need.
 | -h, --help    | see usage menù        |
 
 If the run is interrupted, run the same command again: indexed files are skipped.
+
+## How files are organized
+
+Files are copied, never moved, to:
+
+```
+<dest>/<artist>/<released> - <album>/<track number> - <title>.<extension>
+```
+
+A song that Shazam does not recognize is copied to `<dest>/Unknown/` under its original name.
+
+The index of copied files is `~/.cache/morg/index.db`, shared by all destination folders.
+
+## Online services and speed
+
+- Songs are recognized with Shazam. Track numbers come from the iTunes catalogue.
+- Requests are spaced 3 seconds apart, and the program waits when a service limits the rate (HTTP 429).
+- Shazam returns the album only in some answers, so a song is sent up to 10 times. If the album never arrives,
+  the song is copied to `<dest>/<artist>/0 - Unknown/` and indexed, so later runs skip it.
+
+## Standalone executable
+
+[PyInstaller](https://pyinstaller.org) builds a single file that runs without installing Python or the packages.
+
+On Linux it needs `objdump`, from the `binutils` system package. The dev container already has both tools;
+elsewhere install `binutils`, then PyInstaller and the project dependencies:
+
+```bash
+pip install pyinstaller -r requirements.txt
+```
+
+Build from the project folder:
+
+```bash
+pyinstaller --onefile --name pymorg main.py
+./dist/pymorg -s /your/path/A -d /your/path/B
+```
+
+PyInstaller writes `build/`, `dist/` and `pymorg.spec`, which Git ignores.
+
+The executable only runs on the operating system and architecture it was built on, and on Linux it needs a `glibc`
+at least as recent as the one of the build machine. It includes `libmagic` but not its database of file types,
+so the target system should have `libmagic` installed.
 
 ## Tests
 
