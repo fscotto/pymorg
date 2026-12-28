@@ -1,42 +1,45 @@
 import hashlib
-import logging
+import os
 import sqlite3
 from contextlib import closing
+from pathlib import Path
 
 from models.track import TrackInfo
-from service import __INDEX_PATH
 
-logger = logging.getLogger(__name__)
+DEFAULT_PATH = os.path.expanduser("~/.cache/morg/index.db")
 
 
-def __fingerprint(file: str) -> str:
+def fingerprint(file: str) -> str:
     with open(file, "rb", buffering=0) as f:
         return hashlib.file_digest(f, 'sha256').hexdigest()
 
 
-def duplicated(path: str) -> bool:
-    try:
-        with closing(sqlite3.connect(database=__INDEX_PATH)) as conn:
-            with closing(conn.cursor()) as cursor:
-                rows = cursor.execute("select 1 from songs where fingerprint = ?", (__fingerprint(path),)).fetchall()
-                return True if len(rows) > 0 else False
-    except sqlite3.OperationalError as e:
-        logger.error("Database error:", e)
+class SongIndex:
+    def __init__(self, path: str = DEFAULT_PATH):
+        Path(path).parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+        self.__conn = sqlite3.connect(path, timeout=30)
+        with self.__conn:
+            self.__conn.execute("""
+                create table if not exists songs (
+                    artist TEXT,
+                    title TEXT,
+                    album TEXT,
+                    released INT,
+                    path TEXT,
+                    fingerprint TEXT
+                )
+            """)
+            self.__conn.execute("create index if not exists songs_fingerprint on songs (fingerprint)")
 
+    def contains(self, digest: str) -> bool:
+        with closing(self.__conn.execute("select 1 from songs where fingerprint = ?", (digest,))) as cursor:
+            return cursor.fetchone() is not None
 
-def add_track(track_info: TrackInfo, path: str) -> bool:
-    if duplicated(path):
-        logger.warning(f"File {path} is duplicated")
-        return False
+    def add(self, track_info: TrackInfo, path: str, digest: str):
+        with self.__conn:
+            self.__conn.execute(
+                "insert into songs (artist, title, album, released, path, fingerprint) values (?, ?, ?, ?, ?, ?)",
+                (track_info.artist, track_info.title, track_info.album.name, track_info.album.released, path, digest))
 
-    try:
-        with closing(sqlite3.connect(database=__INDEX_PATH)) as conn:
-            with closing(conn.cursor()) as cursor:
-                cursor.execute("insert into songs values (?, ?, ?, ?, ?, ?)",
-                               (track_info.artist, track_info.title, track_info.album.name, track_info.album.released,
-                                path, __fingerprint(path)))
-                conn.commit()
-    except sqlite3.OperationalError as e:
-        logger.error("Database error:", e)
-
-    return True
+    def close(self):
+        self.__conn.close()

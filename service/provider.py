@@ -1,7 +1,5 @@
-import itertools
 import json
 import logging
-import os.path
 import re
 from typing import Any
 
@@ -10,89 +8,66 @@ from models.track import TrackInfo, Album
 
 logger = logging.getLogger(__name__)
 
+UNKNOWN = "Unknown"
+MAX_NAME_BYTES = 120  # two of these plus a prefix fit in a 255 byte file name
+
 
 class SongRecognizeError(Exception):
     pass
 
 
-__SHAZAM_CLIENT = ShazamClient()
+def sanitize(value: Any) -> str:
+    """Makes a metadata value safe to use as part of a file name."""
+    text = str(value or "")
+    text = re.sub(r"[/\\|]", "-", text)
+    text = re.sub(":", "_", text)
+    text = re.sub(r"\*", "0", text)
+    text = re.sub(r"""[?!"'<>\x00-\x1f]""", "", text)
+    text = text.encode()[:MAX_NAME_BYTES].decode(errors="ignore").strip()
+    return text if text.strip(".") else UNKNOWN
 
 
-async def __extract_data(data: dict[str, Any]) -> dict[str, Any]:
-    def album_field(x: str, lst: list) -> str | int | None:
-        for elem in lst:
-            if x == elem["title"]:
-                return elem["text"]
-        return None
+def track_number(title: str, album: dict[str, Any]) -> int:
+    try:
+        for item in album["results"]:
+            # The first result describes the album itself, the others its songs
+            if item.get("wrapperType") == "track" and item["trackName"].casefold() == title.casefold():
+                return item.get("trackNumber", 0)
+    except (KeyError, TypeError, AttributeError):
+        logger.warning(f"Unexpected album data, no track number for {title}")
+    return 0
 
-    def seek_track(x: str, metadata: dict[str, Any]) -> dict[str, Any]:
-        tts = metadata["data"][0]["relationships"]["tracks"]["data"]
-        for t in tts:
-            if x == t["attributes"]["name"]:
-                return t["attributes"]
-        return {}
 
-    def sanitize(s: str) -> str:
-        rules = (
-            lambda x: re.sub(f"{os.path.sep}", repl="-", string=x),
-            lambda x: re.sub(":", repl="_", string=x),
-            lambda x: re.sub("\\?", repl="", string=x),
-            lambda x: re.sub('"', repl="", string=x),
-            lambda x: re.sub("'", repl="", string=x),
-            lambda x: re.sub("\\*", repl="0", string=x),
-            lambda x: re.sub("!", repl="", string=x),
-        )
-        for rule in rules:
-            s = rule(s)
-        return s
+class SongProvider:
+    def __init__(self, client: ShazamClient | None = None):
+        self.__client = client or ShazamClient()
 
-    logger.debug(json.dumps(data, indent=2))
-    track_data = data["track"]
-    track_attrs = list(
-        itertools.chain(
-            *[x["metadata"] for x in track_data["sections"] if "metadata" in x]
-        )
-    )
-    album_id = track_data.get("albumadamid")
-    if album_id:
-        album_attrs = seek_track(
-            x=track_data["title"],
-            metadata=await __SHAZAM_CLIENT.album(album_id=int(album_id)),
-        )
+    async def search_song(self, song_file: str) -> TrackInfo:
+        data: dict[str, Any] = await self.__client.recognize(song_file)
+        if "track" not in data:
+            raise SongRecognizeError(f"Not found {song_file}")
 
-        return {
-            "title": sanitize(track_data["title"]),
-            "artist": sanitize(track_data["subtitle"]),
-            "track_number": album_attrs["trackNumber"] if "trackNumber" in album_attrs else 0,
-            "album": {
-                "id": int(album_id),
-                "name": sanitize(album_field("Album", track_attrs)),
-                "released": album_field("Released", track_attrs),
-            },
-        }
-    else:
-        return {
-            "title": sanitize(track_data["title"]),
-            "artist": sanitize(track_data["subtitle"]),
-            "track_number": 0,
-            "album": {"id": 0, "name": "Unknown", "released": 0},
+        logger.debug(json.dumps(data, indent=2))
+        track = data["track"]
+        fields = {
+            item.get("title"): item.get("text")
+            for section in track.get("sections", [])
+            for item in section.get("metadata", [])
         }
 
+        number = 0
+        album = Album(album_id=0, name=UNKNOWN, released=0)
+        if album_id := track.get("albumadamid"):
+            number = track_number(track["title"], await self.__client.album(album_id=int(album_id)))
+            released = fields.get("Released")
+            album = Album(album_id=int(album_id),
+                          name=sanitize(fields.get("Album")),
+                          released=sanitize(released) if released else 0)
 
-async def search_song(song_file: str) -> TrackInfo:
-    raw_data: dict[str, Any] = await __SHAZAM_CLIENT.recognize(song_file)
-    if "track" not in raw_data:
-        raise SongRecognizeError(f"Not found {song_file}")
+        return TrackInfo(title=sanitize(track.get("title")),
+                         artist=sanitize(track.get("subtitle")),
+                         track_number=number,
+                         album=album)
 
-    track_data = await __extract_data(data=raw_data)
-    album_data = track_data["album"]
-    return TrackInfo(
-        title=track_data["title"],
-        artist=track_data["artist"],
-        track_number=track_data["track_number"],
-        album=Album(
-            album_id=album_data["id"],
-            name=album_data["name"],
-            released=album_data["released"],
-        ),
-    )
+    async def close(self):
+        await self.__client.close()

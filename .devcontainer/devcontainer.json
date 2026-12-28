@@ -1,0 +1,95 @@
+{
+  "build": {
+    "dockerfile": "Dockerfile",
+    "context": ".."
+  },
+  "containerEnv": {
+    "HOME": "/home/fscotto"
+  },
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "anthropic.claude-code",
+        "charliermarsh.ruff",
+        "esbenp.prettier-vscode",
+        "github.remotehub",
+        "ms-azuretools.vscode-containers",
+        "ms-python.python",
+        "ms-vscode-remote.remote-containers",
+        "ms-vscode-remote.remote-ssh",
+        "ms-vscode-remote.remote-ssh-edit",
+        "ms-vscode-remote.remote-wsl",
+        "ms-vscode-remote.vscode-remote-extensionpack",
+        "ms-vscode.azure-repos",
+        "ms-vscode.remote-explorer",
+        "ms-vscode.remote-repositories",
+        "ms-vscode.remote-server",
+        "pkief.material-icon-theme",
+        "redhat.vscode-xml",
+        "redhat.vscode-yaml",
+        "vscodevim.vim"
+      ],
+      "settings": {
+        "chat.disableAIFeatures": true,
+        "python.defaultInterpreterPath": "/usr/bin/python3"
+      }
+    }
+  },
+  "mounts": [
+    {
+      "type": "bind",
+      "source": "${localEnv:HOME}/.gitconfig",
+      "target": "/run/host-gitconfig",
+      "readOnly": true
+    },
+    {
+      "type": "bind",
+      "source": "${localEnv:HOME}/.gitignore_global",
+      "target": "/home/fscotto/.gitignore_global",
+      "readOnly": true
+    },
+    {
+      "type": "bind",
+      "source": "${localEnv:HOME}/.config/ai",
+      "target": "/home/fscotto/.config/ai",
+      "readOnly": true
+    },
+    {
+      "type": "bind",
+      "source": "${localEnv:HOME}/.bashrc",
+      "target": "/home/fscotto/.bashrc",
+      "readOnly": true
+    },
+    {
+      "type": "bind",
+      "source": "${localEnv:HOME}/.bashrc.aliases",
+      "target": "/home/fscotto/.bashrc.aliases",
+      "readOnly": true
+    },
+    {
+      "type": "bind",
+      "source": "${localEnv:HOME}/.bashrc.d",
+      "target": "/home/fscotto/.bashrc.d",
+      "readOnly": true
+    },
+    {
+      "type": "bind",
+      "source": "${localEnv:HOME}/.claude",
+      "target": "/home/fscotto/.claude",
+      "readOnly": false
+    },
+    {
+      "type": "bind",
+      "source": "${localEnv:HOME}/.claude.json",
+      "target": "/home/fscotto/.claude.json",
+      "readOnly": false
+    }
+  ],
+  "name": "pymorg — python",
+  "postCreateCommand": "sudo npm install --global --no-audit --no-fund '@anthropic-ai/claude-code@2.1.312'",
+  "remoteEnv": {
+    "ANTHROPIC_AUTH_TOKEN": "${localEnv:ANTHROPIC_AUTH_TOKEN}"
+  },
+  "remoteUser": "vscode",
+  "updateRemoteUserUID": true
+}

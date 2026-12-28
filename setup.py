@@ -9,5 +9,5 @@ setup(
     author='Fabio Scotto di Santolo',
     author_email='fabio.scottodisantolo@gmail.com',
     description='Project for recognize automatically and organize music folders',
-    install_requires=['pyinstaller', 'shazamio', 'python-magic']
+    install_requires=['pyinstaller', 'shazamio~=0.9.0', 'python-magic~=0.4.27']
 )
