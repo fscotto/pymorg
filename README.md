@@ -69,25 +69,29 @@ The index of copied files is `~/.cache/morg/index.db`, shared by all destination
 
 [PyInstaller](https://pyinstaller.org) builds a single file that runs without installing Python or the packages.
 
-On Linux it needs `objdump`, from the `binutils` system package. The dev container already has both tools;
-elsewhere install `binutils`, then PyInstaller and the project dependencies:
+### For Rocky Linux 8+ and Fedora
+
+Run this on a host with Podman or Docker (not inside the dev container):
 
 ```bash
-pip install pyinstaller -r requirements.txt
+./packaging/build.sh
 ```
 
-Build from the project folder:
+It builds `dist/pymorg` in a Rocky Linux 8 container. The executable also carries `libmagic` and its database
+of file types, so the target system needs neither.
+
+### For the current system only
 
 ```bash
 pyinstaller --onefile --name pymorg main.py
-./dist/pymorg -s /your/path/A -d /your/path/B
 ```
 
-PyInstaller writes `build/`, `dist/` and `pymorg.spec`, which Git ignores.
+This needs `objdump`, from the `binutils` system package. The dev container has both tools; elsewhere install
+`binutils`, then run `pip install pyinstaller -r requirements.txt`. An executable built this way needs a `glibc`
+at least as recent as the one of the build machine, so one built in the dev container does not run on Rocky Linux 9
+or older. It also needs `libmagic` installed on the target system.
 
-The executable only runs on the operating system and architecture it was built on, and on Linux it needs a `glibc`
-at least as recent as the one of the build machine. It includes `libmagic` but not its database of file types,
-so the target system should have `libmagic` installed.
+In both cases the executable only runs on the architecture it was built on.
 
 ## Tests
 
