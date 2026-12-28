@@ -2,86 +2,140 @@ import argparse
 import asyncio
 import logging
 import os
-import shutil
-from pathlib import Path
-from typing import Any
+import sys
+from collections import Counter
 
-from files.util import scan_folder, accepted_file_type
-from models.track import TrackInfo
-from service import index
-from service.provider import search_song, SongRecognizeError
+from files.util import ConcurrentExecutionError, accepted_file_type, folder_lock, safe_copy, scan_folder
+from service.index import SongIndex, fingerprint
+from service.provider import SongProvider, SongRecognizeError, UNKNOWN
 
 logger = logging.getLogger(__name__)
 
 
-class ConcurrentExecutionError(Exception):
-    pass
+def positive_int(value: str) -> int:
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be at least 1")
+    return number
 
 
-def arg_parser():
+def arg_parser(argv: list[str] | None = None):
     parser = argparse.ArgumentParser(description="Organize music from source folder to destination folder using Shazam")
-    parser.add_argument("--src", "-s", metavar="SRC", type=str, help="source folder to scan")
-    parser.add_argument("--dest", "-d", metavar="DEST", type=str, help="where it copy files")
-    parser.add_argument("--no-index", "-i", type=bool, default=False, help="disable music indexed")
-    return parser.parse_args()
+    parser.add_argument("--src", "-s", metavar="SRC", required=True, help="source folder to scan")
+    parser.add_argument("--dest", "-d", metavar="DEST", required=True, help="where it copy files")
+    parser.add_argument("--no-index", "-i", action="store_true", help="do not add copied files to the index")
+    parser.add_argument("--workers", "-w", type=positive_int, default=4, help="files processed at once (default: 4)")
+    parser.add_argument("--verbose", "-v", action="store_true", help="show debug messages")
+    options = parser.parse_args(argv)
+    if not os.path.isdir(options.src):
+        parser.error(f"source folder does not exist: {options.src}")
+    return options
 
 
-def check_lock_file(path: str):
-    if not os.path.exists(path):
-        with open(path, 'w+'):
-            pass
-    else:
-        raise ConcurrentExecutionError(f"{path} already exists! Another application instance is in execution.")
+class Organizer:
+    def __init__(self, options, provider: SongProvider, index: SongIndex):
+        self.options = options
+        self.provider = provider
+        self.index = index
+        self.stats: Counter[str] = Counter()
+        self.__in_progress: set[str] = set()
 
+    async def process(self, song_file: str):
+        if not await asyncio.to_thread(accepted_file_type, song_file):
+            self.stats["skipped"] += 1
+            return
 
-async def main(options) -> Any:
-    src_lock: str = ""
-    dest_lock: str = ""
-    lock_filename = ".sync_pymorg.lock"
-    try:
-        src_lock = os.path.join(options.src, lock_filename)
-        dest_lock = os.path.join(options.dest, lock_filename)
-        check_lock_file(src_lock)
-        check_lock_file(dest_lock)
+        digest = await asyncio.to_thread(fingerprint, song_file)
+        if digest in self.__in_progress or self.index.contains(digest):
+            logger.info(f"{song_file} already collected.")
+            self.stats["duplicated"] += 1
+            return
 
-        for song_file in scan_folder(options.src):
-            if not accepted_file_type(song_file):
-                logger.info(f"Skipped file {song_file}.")
-            else:
-                logger.info(f"Found file {song_file}.")
+        self.__in_progress.add(digest)
+        try:
+            await self.__organize(song_file, digest)
+        finally:
+            self.__in_progress.discard(digest)
+
+    async def __organize(self, song_file: str, digest: str):
+        try:
+            track = await self.provider.search_song(song_file)
+        except SongRecognizeError as e:
+            logger.warning(f"{e}")
+            await asyncio.to_thread(safe_copy, song_file, os.path.join(self.options.dest, UNKNOWN),
+                                    os.path.basename(song_file))
+            self.stats["unknown"] += 1
+            return
+
+        logger.info(f"Recognized {song_file}:\n{track}")
+        folder = os.path.join(self.options.dest, track.artist, f"{track.album.released} - {track.album.name}")
+        extension = os.path.splitext(song_file)[1].lower() or ".mp3"
+        path = await asyncio.to_thread(safe_copy, song_file, folder,
+                                       f"{track.track_number} - {track.title}{extension}")
+        if not self.options.no_index:
+            self.index.add(track, path, digest)
+        logger.info(f"Copied {song_file} to {path}")
+        self.stats["copied"] += 1
+
+    async def run(self):
+        files = scan_folder(self.options.src, exclude=self.options.dest)
+
+        async def worker():
+            for song_file in files:  # the workers share one iterator
                 try:
-                    if index.duplicated(song_file):
-                        logger.info(f"{song_file} already collected.")
-                        continue
+                    await self.process(song_file)
+                except Exception:
+                    # Not indexed, so the next run tries this file again
+                    logger.exception(f"Failed to process {song_file}, moving on.")
+                    self.stats["failed"] += 1
 
-                    track_info: TrackInfo = await search_song(song_file)
-                    logging.info(f"Recognize file {song_file}:\n{track_info}")
-                    album_path: str = os.path.join(options.dest, track_info.artist,
-                                                   f"{track_info.album.released} - {track_info.album.name}")
-                    if not os.path.exists(album_path):
-                        Path(album_path).mkdir(mode=0o755, parents=True, exist_ok=True)
+        async with asyncio.TaskGroup() as group:
+            for _ in range(self.options.workers):
+                group.create_task(worker())
 
-                    destination_path: str = os.path.join(album_path,
-                                                         f"{track_info.track_number} - {track_info.title}.mp3")
-                    logger.debug(f"Copy {os.path.basename(song_file)} in {destination_path}")
-                    shutil.copy(song_file, destination_path)
-                    if not options.no_index and index.add_track(track_info=track_info, path=destination_path):
-                        logger.info(f"Added {destination_path} to index")
 
-                except SongRecognizeError as e:
-                    logger.error(f"Error: {e}")
-                    Path(f"{options.dest}/Unknown").mkdir(mode=0o755, parents=True, exist_ok=True)
-                    shutil.copy(song_file, os.path.join(f"{options.dest}/Unknown/{os.path.basename(song_file)}"))
+async def main(options) -> Counter:
+    os.makedirs(options.dest, exist_ok=True)
+    folders = {os.path.realpath(options.src), os.path.realpath(options.dest)}
+    locks = [folder_lock(folder) for folder in sorted(folders)]
+    held = []
+    index = provider = organizer = None
+    try:
+        for lock in locks:
+            lock.__enter__()
+            held.append(lock)
+        index = SongIndex()
+        provider = SongProvider()
+        organizer = Organizer(options, provider, index)
+        await organizer.run()
+        return organizer.stats
     finally:
-        # Remove lock files
-        if os.path.exists(src_lock):
-            os.remove(src_lock)
-        if os.path.exists(dest_lock):
-            os.remove(dest_lock)
+        if organizer:
+            summary = ", ".join(f"{name}: {count}" for name, count in sorted(organizer.stats.items()))
+            logger.info(f"Summary - {summary or 'no files'}")
+        if provider:
+            await provider.close()
+        if index:
+            index.close()
+        for lock in reversed(held):
+            lock.__exit__(None, None, None)
+
+
+def cli() -> int:
+    options = arg_parser()
+    logging.basicConfig(stream=sys.stdout, level=logging.DEBUG if options.verbose else logging.INFO,
+                        format="%(asctime)s %(levelname)s %(message)s")
+    try:
+        # asyncio.run cancels main on Ctrl-C, so the cleanup still happens
+        stats = asyncio.run(main(options))
+    except ConcurrentExecutionError as e:
+        logger.error(e)
+        return 2
+    except KeyboardInterrupt:
+        logger.warning("Interrupted. Run again to continue.")
+        return 130
+    return 1 if stats["failed"] else 0
 
 
 if __name__ == '__main__':
-    logging.basicConfig(filename="/dev/stdout", level=logging.DEBUG)
-    args = arg_parser()
-    loop = asyncio.get_event_loop()
-    loop.run_until_complete(main(args))
+    sys.exit(cli())

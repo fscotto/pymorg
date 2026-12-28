@@ -11,7 +11,7 @@ This project is designed to automatically recognize and organize music folders.
 This command copies files from A to B and then organizes them in B.
 
 ```bash
-morg -s /your/path/A -d /your/path/B
+python main.py -s /your/path/A -d /your/path/B
 ```
 
 As you can see below, we've got all the options you need.
@@ -20,4 +20,15 @@ As you can see below, we've got all the options you need.
 |:-------------:|:---------------------:|
 |   --src, -s   | source folder to scan |
 |  --dest, -d   |  where it copy files  |
+| --no-index, -i | do not index copies  |
+| --workers, -w | files at once (4)     |
+| --verbose, -v | show debug messages   |
 | -h, --help    | see usage menù        |
+
+If the run is interrupted, run the same command again: indexed files are skipped.
+
+## Tests
+
+```bash
+python -m unittest
+```
